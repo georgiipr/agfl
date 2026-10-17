@@ -37,6 +37,6 @@ def reset_run_artifacts(path):
     # Remove completion first so an aborted replacement cannot be aggregated as
     # a completed old run with a new checkpoint or history.
     for name in ('result.json', 'selection.json', 'failure.json', 'history.json', 'checkpoint.pt',
-                 'predictions.npz', 'config.json', 'split.json'):
+                 'predictions.npz', 'config.json', 'split.json', 'initial_validation.json'):
         (path / name).unlink(missing_ok=True)
         (path / (name + '.tmp')).unlink(missing_ok=True)

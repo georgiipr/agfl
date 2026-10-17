@@ -18,7 +18,7 @@ import tempfile
 LAYOUT_VERSION = 1
 LAYOUT_FILE = 'session_layout.json'
 RUN_REPORT_FILES = (
-    'config.json', 'split.json', 'history.json', 'selection.json',
+    'config.json', 'split.json', 'history.json', 'initial_validation.json', 'selection.json',
     'predictions.npz', 'result.json', 'failure.json',
 )
 SESSION_REPORT_FILES = (

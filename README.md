@@ -12,13 +12,13 @@ patches. BCI Competition IV 2a participants are trained individually.
 
 | Selection | Available keys |
 |---|---|
-| Backbone (`--model`) | `eegnet`, `eegencoder`, `dstseegencoder`, `conformer`, `signal_transformer` |
+| Backbone (`--model`) | `eegnet`, `eegencoder`, `dstseegencoder`, `conformer`, `signal_transformer`, `atcnet` (EEG only) |
 | Attention (`--attention`) | `agfl`, `mha`, `performer`, `linformer`, `nystromformer` |
-| Dataset | `eeg`, `ecg`, `npz_eeg`, `npz_ecg` |
+| Dataset | `eeg`, `ecg`, `npz_eeg`, `npz_ecg`, `bci_atcnet` |
 | Backbone settings | `model_options` |
 | Attention settings | `attention_options` |
 
-MHA is the base attention. Each backbone has separate EEG and ECG variants.
+MHA is the base attention. The general backbones have separate EEG and ECG variants; the pretrained ATCNet adaptation supports EEG only.
 
 ## Environment
 
@@ -215,3 +215,80 @@ fits restart from epoch 1; manual deletion is unnecessary. Add
 This does not resume unfinished optimizer states. Use a new output directory
 to keep results from different configurations. Regenerate reports after
 replacing runs.
+
+## Pretrained spatial ATCNet comparison
+
+The `atcnet` backbone reuses subject-specific weights from
+[EEG-ATCNet](https://github.com/Altaheri/EEG-ATCNet/tree/65162fb359ea46a2f62c885a9987247ab491ee7a).
+It removes the original temporal MHA branches and inserts the selected spatial
+attention before the electrode-spanning convolution. Convolution/TCN weights,
+BatchNorm statistics and backbone dropout remain frozen. The new spatial layer
+and, by default, the five classifier heads are adapted identically in each arm.
+The original pretrained accuracy is not assumed to survive this change.
+
+First prepare the nine converted checkpoint files. Download the upstream run-1
+`subject-1.h5` through `subject-9.h5` into a directory of your choice, then use
+an existing Python environment with NumPy and h5py for this weight-only export:
+
+```bash
+python agfl/models/atcnet/convert_weights.py \
+  --source-dir "/path/to/EEG-ATCNet/results/saved models/run-1" \
+  --output-dir assets/atcnet
+```
+
+The exporter verifies the pinned upstream hashes. Training uses the existing
+PyTorch environment and does not require TensorFlow or h5py. If a prepared
+`assets/atcnet` bundle was supplied, reuse it directly.
+
+Download/verify the **structured native MAT recordings** using an existing
+SSL-enabled Python. Preparation uses only the standard library and can run
+independently with Python 3.7 or newer:
+
+```bash
+python3 agfl/studies/prepare_article_assets.py --atcnet-dir assets/atcnet
+```
+
+Already prepared native recordings in the sibling
+`AGFL-inm/assets/published-covariance/recordings` directory are verified and copied
+before any download. Use `--reuse-recordings-dir /path/to/native-recordings` for
+another location. The other project is left unchanged. If Python HTTPS is
+unavailable, existing system `curl` candidates are checked in an isolated library
+environment before use. No packages are installed. HTTPS certificate checks and
+pinned file checksums are retained. `--offline` verifies prepared files without
+SSL or `curl`. Training continues to require the existing Python 3.12+ environment.
+
+These are different from the label-only `AxxE.mat` files used alongside GDF.
+Native ATCNet inputs retain all 288 trials per session, use the author's
+1125-sample crop and all-T StandardScaler contract, and add no bandpass or
+second normalization. Pretraining/scaling overlaps the later T-validation
+subset, and historical E-based checkpoint selection is unknown. This is an
+exploratory pretrained transfer comparison, not independent confirmation.
+
+Run the cluster admission and paired all-nine-subject experiment in the existing
+GPU environment, from this repository root:
+
+```bash
+python -m agfl.models.atcnet.preflight --asset-dir assets/atcnet --device cuda --train-classifier
+python -m agfl.studies.article_atcnet \
+  --asset-dir assets/atcnet --data-dir assets/atcnet/recordings \
+  --output-dir results/atcnet-spatial \
+  --subjects 1 2 3 4 5 6 7 8 9 --seeds 0 1 2 3 4 --device cuda
+```
+
+Generate compact checkpoint diagnostics separately:
+
+```bash
+python -m agfl.studies.article_atcnet_report diagnose results/atcnet-spatial --device cuda
+```
+
+Generate result plots separately:
+
+```bash
+python -m agfl.studies.article_atcnet_report plots results/atcnet-spatial
+```
+
+Every headline EEG score averages seeds within each of all nine participants,
+then participants equally. Incomplete subjects/seeds remain Pending. Checkpoints
+stay in `artifacts/`; downloadable tables and cohort plots are in `report/`.
+The experiment reruns matching fits by default. `--skip-completed` reuses only
+matching source, environment, configuration, dataset and split identities.

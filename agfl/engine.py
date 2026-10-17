@@ -275,7 +275,7 @@ def evaluate(model, loader, device, loss_fn=None):
     return metrics, targets, probabilities
 
 
-def run_training(config, bundle, split, run_dir, *, validation_only=False):
+def run_training(config, bundle, split, run_dir, *, validation_only=False, initial_checkpoint=False):
     from .models import get_model_spec
     from .session import find_session, mirror_run
     run_dir = Path(run_dir)
@@ -312,6 +312,29 @@ def run_training(config, bundle, split, run_dir, *, validation_only=False):
     criterion = options['checkpoint_criterion']
     tiebreaker = options.get('checkpoint_tiebreaker', 'none')
     started = time.monotonic()
+    if initial_checkpoint:
+        if ema is not None:
+            raise ValueError('Initial pretrained checkpoint selection requires raw frozen-backbone weights')
+        initial_metrics, _, _ = spec.evaluate(model, loaders['validation'], device, loss_fn)
+        # The initial adaptation is a validation-only candidate, never a second
+        # test evaluation or a separately reported attention-free condition.
+        checkpoint_is_better(initial_metrics, None, criterion, tiebreaker)
+        best_metrics, best_epoch = copy.deepcopy(initial_metrics), 0
+        best_policy = {'weights': 'raw', 'ema_decay': 0.0, 'ema_updates': 0,
+                       'training_metrics_weights': 'raw', 'batch_norm_calibration': None,
+                       'criterion': criterion, 'tiebreaker': tiebreaker,
+                       'initial_checkpoint_eligible': True}
+        selected_checkpoint = {
+            'model': {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+            'epoch': 0, 'validation': initial_metrics, 'config': config,
+            'checkpoint_policy': best_policy, 'split_id': split['split_id'],
+            'dataset_fingerprint': bundle.fingerprint, 'normalization': normalization}
+        if save_checkpoints:
+            torch.save(selected_checkpoint, run_dir / 'checkpoint.pt')
+        else:
+            best_checkpoint = selected_checkpoint
+        write_json(run_dir / 'initial_validation.json', initial_metrics)
+        del selected_checkpoint
     description = f"{config['dataset']}/{config['model']}/{config['attention']} {config.get('subject_id') or 'cohort'} seed={seed}"
     with tqdm(range(1, options['epochs'] + 1), desc=description, unit='epoch',
               dynamic_ncols=True, mininterval=1.0, disable=None) as progress:
@@ -353,7 +376,8 @@ def run_training(config, bundle, split, run_dir, *, validation_only=False):
                       'ema_updates': ema.updates if ema is not None else 0,
                       'training_metrics_weights': 'raw',
                       'batch_norm_calibration': calibration,
-                      'criterion': criterion, 'tiebreaker': tiebreaker}
+                      'criterion': criterion, 'tiebreaker': tiebreaker,
+                      **({'initial_checkpoint_eligible': True} if initial_checkpoint else {})}
             validation, _, _ = spec.evaluate(evaluated_model, loaders['validation'], device, loss_fn)
             better = checkpoint_is_better(validation, best_metrics, criterion, tiebreaker)
             if better:
@@ -391,7 +415,7 @@ def run_training(config, bundle, split, run_dir, *, validation_only=False):
         selected = {
             'status': 'validation_completed', 'config': config,
             'seed': seed, 'subject_id': config.get('subject_id'),
-            'validation': history[best_epoch - 1]['validation'],
+            'validation': best_metrics,
             'best_checkpoint_epoch': best_epoch, 'epochs_trained': len(history),
             'checkpoint_policy': best_policy,
             'elapsed_seconds': time.monotonic() - started,

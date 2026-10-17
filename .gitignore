@@ -36,3 +36,6 @@ slurm-*.out
 /agents.md
 /tests/
 /docs/
+
+# Downloaded recordings and converted pretrained checkpoints
+/assets/
