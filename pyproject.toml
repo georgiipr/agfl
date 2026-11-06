@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agfl"
-version = "0.3.0"
-description = "Reproducible AGFL and attention comparisons for EEG and ECG"
+version = "0.4.0"
+description = "Subject-wise spatial attention comparisons in MCTGNet for EEG"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -14,25 +14,13 @@ dependencies = [
     "scipy>=1.12,<2",
     "scikit-learn>=1.4,<2",
     "mne>=1.6,<2",
-    "wfdb>=4.1,<5",
     "tqdm>=4.66,<5",
 ]
 
-[project.optional-dependencies]
-dev = ["pytest>=8,<9"]
-plots = ["matplotlib>=3.8,<4"]
-umap = ["umap-learn>=0.5,<1"]
-
 [project.scripts]
-agfl = "agfl.cli:main"
+agfl = "main:main"
 
-[tool.setuptools.packages.find]
-include = ["agfl*"]
-
-[tool.setuptools.package-data]
-"agfl.presets" = ["*.json", "archive/eeg_temporal/*.json"]
-"agfl.models.atcnet" = ["LICENSE"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-markers = ["real_data: requires the physiological recordings on the target machine"]
+[tool.setuptools]
+packages = ["attentions"]
+py-modules = ["main", "handlers", "trainer", "data_bci_iv2a", "data_openbmi", "model_mctgnet"]
+license-files = ["THIRD_PARTY_NOTICES.txt"]

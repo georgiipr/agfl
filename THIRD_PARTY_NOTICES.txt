@@ -1,0 +1,71 @@
+THIRD-PARTY SOURCE NOTICES
+
+These notices apply to the identified third-party components, not a new blanket
+license for project-authored AGFL code. Existing project rights are unchanged.
+
+MCTGNet architecture reference:
+Huangtao Zhan et al., Bioengineering 12(7), 775 (2025).
+https://doi.org/10.3390/bioengineering12070775
+https://github.com/huangt126/MCTGNet
+Pinned source: a697424c6802247ea7fc48648c3bb1261a0fb5df.
+The public model implements a spatial adaptation in native PyTorch. It adds an
+inter-electrode residual layer before spatial collapse and uses validation-only
+checkpoint selection. It is not the original released training experiment.
+The pinned upstream repository has no repository-wide LICENSE file; the bundled
+GroupKAN/KAT components carry the MIT notices reproduced below.
+
+GroupKAN and KAT rational activation components:
+The bundled GroupKAN archive credits David·Jam (2024), its KAT license credits
+Xingyi Yang (2024), and rational CUDA source headers credit Adam Hui (2024).
+The native PyTorch rational activation follows the bundled CUDA/Triton formula;
+no Triton extension or additional KAN package is required.
+
+GroupKAN bundle: LICENSE
+========================
+MIT License
+
+Copyright (c) 2024 David·Jam
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+KAT component: ikan/groupkan/kat/LICENSE
+========================================
+MIT License
+
+Copyright (c) 2024 Xingyi Yang
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Additional retained source-header notice: Copyright (c) 2024, Adam Hui.

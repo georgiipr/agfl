@@ -1,2 +1,2 @@
-# Canonical dependencies live in pyproject.toml.
+# Runtime dependencies are listed in pyproject.toml; no analysis/test extras.
 -e .

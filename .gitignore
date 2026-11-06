@@ -32,6 +32,9 @@ slurm-*.out
 *.sbatch
 
 # Local development instructions, tests and documentation
+/_local/
+/STAGE_1_PUBLIC.txt
+/STAGE_2_LOCAL.txt
 /AGENTS.md
 /agents.md
 /tests/
