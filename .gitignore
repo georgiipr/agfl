@@ -42,3 +42,8 @@ slurm-*.out
 
 # Downloaded recordings and converted pretrained checkpoints
 /assets/
+
+# Local container deployment; the public pipeline runs directly in Python
+/Dockerfile
+/.dockerignore
+/docker/

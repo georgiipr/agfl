@@ -22,5 +22,5 @@ agfl = "main:main"
 
 [tool.setuptools]
 packages = ["attentions"]
-py-modules = ["main", "handlers", "trainer", "data_bci_iv2a", "data_openbmi", "model_mctgnet"]
+py-modules = ["main", "handlers", "trainer", "data_bci_iv2a", "data_openbmi", "model_mctgnet", "baselines", "experiments"]
 license-files = ["THIRD_PARTY_NOTICES.txt"]

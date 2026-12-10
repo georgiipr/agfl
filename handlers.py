@@ -27,12 +27,16 @@ from trainer import (dataset_fingerprint, json_value, replay_checkpoint, run_tra
 
 
 PUBLIC_SOURCES = ('main.py', 'handlers.py', 'trainer.py', 'data_bci_iv2a.py', 'data_openbmi.py',
-                  'model_mctgnet.py',
+                  'model_mctgnet.py', 'baselines.py', 'experiments.py',
                   'attentions/__init__.py', 'attentions/agfl.py', 'attentions/mha.py',
                   'attentions/performer.py', 'attentions/linformer.py', 'attentions/nystromformer.py')
 PUBLIC_SUPPORT_FILES = ('README.md', 'requirements.txt', 'pyproject.toml', 'THIRD_PARTY_NOTICES.txt')
 METRICS = ('accuracy', 'f1', 'roc_auc')
 LAYOUT_VERSION = 1
+ARTICLE_EXCLUDED = {
+    'bci_iv2a': [2, 5, 6],
+    'openbmi': [1, 2, 11, 13, 14, 16, 20, 23, 24, 26, 34, 38, 39, 41, 42, 47, 50, 53, 54],
+}
 
 
 def selected_subjects(values, dataset):
@@ -297,6 +301,11 @@ def base_configuration(args):
     from attentions import ATTENTION_DEFAULTS
     from model_mctgnet import MODEL_DEFAULTS, resolved_model_options
     subjects = selected_subjects(args.subjects, args.dataset)
+    cohort = getattr(args, 'cohort', 'all')
+    if cohort == 'article':
+        subjects = [subject for subject in subjects if subject not in ARTICLE_EXCLUDED[args.dataset]]
+        if not subjects:
+            raise ValueError('No requested subjects remain in the article cohort')
     if (not args.seeds or len(set(args.seeds)) != len(args.seeds)
             or any(type(seed) is not int or seed < 0 or seed >= 2**32 for seed in args.seeds)):
         raise ValueError('Seeds must be unique integers in 0..2**32-1')
@@ -311,6 +320,13 @@ def base_configuration(args):
     positive('weight_decay', args.weight_decay, zero=True)
     if not 0 < args.validation_fraction < 1 or not 0 <= args.recombine_probability <= 1:
         raise ValueError('Validation fraction must be in (0,1); recombination probability in [0,1]')
+    if args.scheduler == 'plateau':
+        positive('lr-patience', args.lr_patience, integer=True)
+        positive('min-learning-rate', args.min_learning_rate)
+        if not 0 < args.lr_factor < 1 or args.min_learning_rate >= args.learning_rate:
+            raise ValueError('Require 0 < lr-factor < 1 and min-learning-rate < learning-rate')
+        if args.patience and args.lr_patience >= args.patience:
+            raise ValueError('lr-patience must be shorter than early-stopping patience')
     if args.min_epochs > args.epochs and args.epochs >= 25:
         raise ValueError('min-epochs cannot exceed epochs')
     if args.top_k == 'scheduled':
@@ -343,14 +359,37 @@ def base_configuration(args):
                 'checkpoint_criterion': 'loss', 'checkpoint_tiebreaker': 'none', 'amp': False,
                 'num_workers': 0, 'recombine_segments': args.recombine_segments,
                 'recombine_probability': args.recombine_probability}
+    if args.scheduler == 'plateau':
+        training.update(lr_patience=args.lr_patience, lr_factor=args.lr_factor,
+                        min_learning_rate=args.min_learning_rate)
+    if args.recombine_mode == 'training_pool':
+        positive('recombine-multiplier', args.recombine_multiplier, integer=True)
+        if args.recombine_segments < 2 or args.recombine_probability != 1:
+            raise ValueError('training_pool requires >=2 segments and --recombine-probability 1')
+        training.update(recombine_mode='training_pool', recombine_multiplier=args.recombine_multiplier,
+                        augmentation_donors='fitting partition only; all channels copied together',
+                        augmentation_segments='integer boundaries cover entire crop without padding',
+                        augmentation_microbatch_size=args.batch_size)
     samples = round((args.crop_end - args.crop_start) * 250)
     if samples // model_options['pool_sizes'][0] // model_options['pool_sizes'][1] < 2:
         raise ValueError('Crop must retain at least two pooled temporal bins (128 samples with default pools)')
     if model_options['f1'] * len(model_options['kernel_sizes']) % args.heads:
         raise ValueError('Selected attention heads must divide the spatial feature width')
-    if args.recombine_segments and (args.recombine_segments < 2 or samples % args.recombine_segments):
-        raise ValueError('recombine-segments must be >=2 and divide the crop sample count')
+    if args.recombine_segments:
+        if not 2 <= args.recombine_segments <= samples:
+            raise ValueError('recombine-segments must be between 2 and the crop sample count')
+        if args.recombine_mode == 'minibatch' and samples % args.recombine_segments:
+            raise ValueError('Minibatch recombination requires segments to divide the crop; training_pool supports uneven lengths')
     source = source_manifest()
+    attention_defaults = {name: copy.deepcopy(ATTENTION_DEFAULTS[name]) for name in args.attentions}
+    if 'agfl' in attention_defaults:
+        for key in ('graph_mode', 'riemann_scope', 'landmarks', 'covariance_shrinkage', 'covariance_epsilon'):
+            attention_defaults['agfl'][key] = getattr(args, key, ATTENTION_DEFAULTS['agfl'][key])
+        from attentions.agfl import _validate
+        _validate(model_options['f1'] * len(model_options['kernel_sizes']), args.heads, attention_defaults['agfl'])
+    if 'nystromformer' in attention_defaults:
+        positive('landmarks', getattr(args, 'landmarks', 8), integer=True)
+        attention_defaults['nystromformer']['landmarks'] = getattr(args, 'landmarks', 8)
     plan = {'schema_version': 3, 'pipeline': 'mctgnet-spatial-v1', 'dataset': args.dataset,
             'model': args.model, 'subjects': subjects,
             'subject_ids': [f"{'A' if args.dataset == 'bci_iv2a' else 'S'}{subject:02d}" for subject in subjects],
@@ -364,7 +403,9 @@ def base_configuration(args):
             'exports': sorted(set(args.exports) | {'metrics', 'predictions'}),
             'graph_partition': args.partition,
             'comparison_options': {'heads': args.heads, 'K': args.order, 'top_k': top_k},
-            'attention_defaults': {name: copy.deepcopy(ATTENTION_DEFAULTS[name]) for name in args.attentions},
+            'attention_defaults': attention_defaults,
+            'cohort': {'name': cohort, 'excluded': ARTICLE_EXCLUDED[args.dataset] if cohort == 'article' else [],
+                       'origin': 'frozen historical article performance-defined cohort' if cohort == 'article' else 'requested subjects'},
             'cohort_scope': 'all subjects' if len(subjects) == (9 if args.dataset == 'bci_iv2a' else 54) else 'declared subset'}
     return plan
 

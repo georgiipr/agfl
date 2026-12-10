@@ -241,9 +241,46 @@ def recombine(values, targets, segments, probability, generator):
     return output
 
 
+def training_pool_recombine(values, targets, segments, per_class, generator):
+    """Create class-balanced S&R trials from normalized fitting data on CPU.
+
+    Segment boundaries cover the complete crop, including a remainder. Every
+    segment copies all electrodes from one same-class donor at the same time
+    offset. The caller supplies only loaders['train'].dataset.tensors.
+    """
+    if values.device.type != 'cpu' or targets.device.type != 'cpu':
+        raise ValueError('The augmentation donor pool must remain on CPU')
+    if values.ndim != 3 or targets.ndim != 1 or len(values) != len(targets):
+        raise ValueError('Expected aligned [trial,electrode,time] fitting data and targets')
+    if type(segments) is not int or not 2 <= segments <= values.shape[-1]:
+        raise ValueError('Require 2 <= segments <= crop samples')
+    if type(per_class) is not int or per_class < 1:
+        raise ValueError('Synthetic count per class must be positive')
+    labels = targets.numpy()
+    classes = np.unique(labels)
+    if len(classes) < 2:
+        raise ValueError('The fitting donor pool must contain at least two classes')
+    boundaries = np.linspace(0, values.shape[-1], segments + 1, dtype=np.int64)
+    augmented = torch.empty((len(classes) * per_class, *values.shape[1:]), dtype=values.dtype)
+    augmented_targets = torch.empty(len(augmented), dtype=targets.dtype)
+    for index, label in enumerate(classes):
+        members = np.flatnonzero(labels == label)
+        start, stop = index * per_class, (index + 1) * per_class
+        augmented_targets[start:stop] = int(label)
+        for left, right in zip(boundaries[:-1], boundaries[1:]):
+            donors = torch.from_numpy(generator.choice(members, size=per_class, replace=True))
+            augmented[start:stop, :, left:right] = values[donors, :, left:right]
+    order = torch.from_numpy(generator.permutation(len(augmented)))
+    return augmented[order], augmented_targets[order]
+
+
 def scheduler_for(optimizer, training):
     if training['scheduler'] == 'none':
         return None
+    if training['scheduler'] == 'plateau':
+        return torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode='min', factor=training['lr_factor'], patience=training['lr_patience'],
+            threshold=0., threshold_mode='abs', min_lr=training['min_learning_rate'])
     epochs, warmup = training['epochs'], min(training['warmup_epochs'], training['epochs'])
     def multiplier(epoch):
         if warmup and epoch < warmup:
@@ -397,6 +434,21 @@ def export_graphs(model, config, bundle, indices, normalization, report_dir, dev
                     'ablation': 'Remove only AGFL order two at the selected fixed checkpoint; no retraining, '
                                 'reselection or changes to other branches, output bias or backbone.'},
                 'ablation': ablation}
+    options = config['attention_options']
+    if config['attention'] == 'nystromformer' or options.get('graph_mode') == 'landmark':
+        groups = np.array_split(np.arange(len(bundle['channel_names'])),
+                                min(options.get('landmarks', 8), len(bundle['channel_names'])))
+        metadata['landmark_groups'] = [[bundle['channel_names'][int(i)] for i in group] for group in groups]
+        metadata['landmark_rule'] = 'consecutive stored channel indices, segment means'
+    if options.get('riemann_scope', 'none') != 'none':
+        metadata['definitions'].update({
+            'covariance_gate_mean': 'Per-trial, order, electrode diagonal gate mean over heads and features.',
+            'covariance_gate_deviation_rms': 'Per-trial, order, electrode RMS gate deviation from one over heads and features.'})
+        metadata['covariance_transform'] = {
+            'scope': options['riemann_scope'], 'geometry': 'log-Euclidean feature covariance',
+            'axes': 'within-trial time covariance of propagated features for each electrode and head',
+            'conditioning': 'W_k multiplied by an electrode-specific diagonal gate in [0.9,1.1]',
+            'interpretation': 'A^k describes routing; the full branch also contains input-dependent feature gates'}
     write_json(destination / 'manifest.json', metadata)
     return metadata
 
@@ -418,6 +470,10 @@ def run_training(config, bundle, indices, split, report_dir, artifact_dir, *, ex
                             weight_decay=training['weight_decay'])
     scheduler = scheduler_for(optimizer, training)
     augmentation_rng = np.random.default_rng(np.random.SeedSequence([config['seed'], 713]))
+    pool_augmentation = training.get('recombine_mode') == 'training_pool'
+    if pool_augmentation:
+        donor_values, donor_targets = loaders['train'].dataset.tensors
+        donor_classes = len(torch.unique(donor_targets))
     write_json(report_dir / 'config.json', config)
     write_json(report_dir / 'split.json', split)
     write_json(report_dir / 'normalization.json', normalization)
@@ -430,19 +486,34 @@ def run_training(config, bundle, indices, split, report_dir, artifact_dir, *, ex
         train_loss, n_train = 0., 0
         learning_rate = float(optimizer.param_groups[0]['lr'])
         for values, targets in loaders['train']:
-            values = recombine(values, targets, training['recombine_segments'],
-                               training['recombine_probability'], augmentation_rng)
-            values, targets = values.to(device), targets.to(device)
+            if pool_augmentation:
+                per_class = math.ceil(training['recombine_multiplier'] * len(values) / donor_classes)
+                synthetic_values, synthetic_targets = training_pool_recombine(
+                    donor_values, donor_targets, training['recombine_segments'], per_class, augmentation_rng)
+                # Keep original trials and cap each GPU forward at batch_size.
+                # Gradients accumulate across real/synthetic microbatches; batch
+                # normalization uses those microbatches, not one enlarged batch.
+                batches = [(values, targets)] + list(zip(
+                    synthetic_values.split(training['batch_size']), synthetic_targets.split(training['batch_size'])))
+            else:
+                values = recombine(values, targets, training['recombine_segments'],
+                                   training['recombine_probability'], augmentation_rng)
+                batches = [(values, targets)]
+            examples = sum(len(batch_values) for batch_values, _ in batches)
             optimizer.zero_grad(set_to_none=True)
-            logits = model(values)
-            loss = nn.functional.cross_entropy(logits, targets)
-            if not torch.isfinite(loss):
-                raise ValueError('Nonfinite training loss')
-            loss.backward()
+            for batch_values, batch_targets in batches:
+                batch_values, batch_targets = batch_values.to(device), batch_targets.to(device)
+                logits = model(batch_values)
+                loss = nn.functional.cross_entropy(logits, batch_targets)
+                if not torch.isfinite(loss):
+                    raise ValueError('Nonfinite training loss')
+                (loss * (len(batch_targets) / examples)).backward()
+                train_loss += loss.item() * len(batch_targets)
+                n_train += len(batch_targets)
+                del logits, loss, batch_values, batch_targets
             nn.utils.clip_grad_norm_(model.parameters(), training['gradient_clip'], error_if_nonfinite=True)
             optimizer.step()
-            train_loss += loss.item() * len(targets)
-            n_train += len(targets)
+            del batches
         validation, _, _ = evaluate_model(model, loaders['validation'], device)
         if validation['loss'] < best_loss:
             best_loss, best_epoch, best_state = validation['loss'], epoch, clone_state(model)
@@ -453,13 +524,18 @@ def run_training(config, bundle, indices, split, report_dir, artifact_dir, *, ex
                                  'normalization': json_value(normalization), 'split': split,
                                  'split_id': split['split_id'],
                                  'dataset_fingerprint': config['dataset_fingerprint']})
+        if scheduler is not None:
+            if training['scheduler'] == 'plateau':
+                scheduler.step(validation['loss'])
+            else:
+                scheduler.step()
         history.append({'epoch': epoch, 'train_loss': train_loss / n_train,
-                        'validation': validation, 'learning_rate': learning_rate})
+                        'training_examples_seen': n_train,
+                        'validation': validation, 'learning_rate': learning_rate,
+                        'next_learning_rate': float(optimizer.param_groups[0]['lr'])})
         write_json(report_dir / 'history.json', history)
         progress.set_postfix(loss=f'{train_loss / n_train:.4f}', val_loss=f"{validation['loss']:.4f}",
                              val_acc=f"{validation['accuracy']:.1%}", refresh=False)
-        if scheduler is not None:
-            scheduler.step()
         if (training['early_stopping_patience'] and epoch >= training['early_stopping_min_epochs']
                 and epoch - best_epoch >= training['early_stopping_patience']):
             break
@@ -470,7 +546,12 @@ def run_training(config, bundle, indices, split, report_dir, artifact_dir, *, ex
     # The test partition is first evaluated here, after checkpoint selection.
     outputs = {name: evaluate_model(model, loaders[name], device) for name in ('validation', 'test')}
     write_predictions(report_dir, bundle, indices, outputs)
+    compute_device = {'device': str(device), 'uuid': None}
+    if device.type == 'cuda':
+        identifier = str(torch.cuda.get_device_properties(device).uuid)
+        compute_device['uuid'] = identifier if identifier.startswith('GPU-') else 'GPU-' + identifier
     result = {'schema_version': 3, 'status': 'completed', 'model': config['model'],
+              'compute_device': compute_device,
               'dataset': config['dataset'], 'attention': config['attention'], 'model_variant': 'eeg',
               'subject_id': config['subject_id'], 'seed': config['seed'],
               'fit_id': config['fit_id'], 'source_sha256': config['source']['sha256'],

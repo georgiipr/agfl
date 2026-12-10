@@ -279,10 +279,14 @@ class MCTGNet(nn.Module):
         updated, accumulators = [], [dict() for _ in range(batch)]
         attention = self.attention_blocks[0]
         chunk_size = self.options['attention_chunk_size']
+        requires_sequence = getattr(attention, 'requires_sequence', False)
+        if requires_sequence:
+            # One whole trial per call, preserving temporal covariance and trial boundaries.
+            chunk_size = samples
         for start in range(0, tokens.shape[0], chunk_size):
             stop = min(start + chunk_size, tokens.shape[0])
             chunk = self.adapter_norm(tokens[start:stop] + self.electrode_position)
-            updated.append(attention(chunk))
+            updated.append(attention(chunk, sequence=True) if requires_sequence else attention(chunk))
             if self.diagnostics_enabled:
                 recorded = attention.consume_diagnostics()
                 # Chunks may span trial boundaries. Sum each original trial's

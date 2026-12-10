@@ -22,7 +22,7 @@ PROTOCOL_VERSION = "openbmi-mi-mctgnet-cue-v1"
 
 def _settings(options):
     options = dict(options or {})
-    start, stop = float(options.get("crop_start", 0.0)), float(options.get("crop_end", 4.0))
+    start, stop = float(options.get("crop_start", 0.5)), float(options.get("crop_end", 4.0))
     rate = float(options.get("sampling_rate", 250.0))
     if not all(math.isfinite(x) for x in (start, stop, rate)) or not 0 <= start < stop <= 4:
         raise ValueError("Require 0 <= crop_start < crop_end <= 4 seconds after the imagery cue")
